@@ -12,6 +12,9 @@ commonLabels:
 bases:
 - ../base
 
+resources:
+- trusted_ca_configmap.yaml
+
 patchesStrategicMerge:
 - crd_webhooks_patch.yaml
 - manager_service_ca_patch.yaml

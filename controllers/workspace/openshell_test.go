@@ -314,7 +314,6 @@ var _ = Describe("DevWorkspace Controller with the openshell workload kind", fun
 			sandbox := expectSandbox(workspaceID)
 			_, err := openShellGateway.fake().Workspaces().Get(ctx, testNamespace)
 			Expect(err).NotTo(HaveOccurred(), "An OpenShell workspace named after the namespace should exist")
-			Expect(openShellGateway.lastIssuerHTTPClient()).NotTo(BeNil(), "Tokens should be requested with the operator's configured HTTP client")
 			Expect(sandbox.Labels).To(HaveKeyWithValue(constants.DevWorkspaceIDLabel, workspaceID))
 			Expect(sandbox.Name).To(Equal(strings.TrimPrefix(workspaceID, "workspace")), "The sandbox name should be the DevWorkspace ID without its prefix")
 			Expect(len(sandbox.Name)).To(BeNumerically("<=", openshell.MaxSandboxNameLength))

@@ -17,7 +17,6 @@ package controllers_test
 
 import (
 	"context"
-	"net/http"
 	"sync"
 
 	openshellv1 "github.com/NVIDIA/OpenShell/sdk/go/openshell/v1"
@@ -44,8 +43,6 @@ type testOpenShellGateway struct {
 	mu       sync.Mutex
 	provider *openshelltest.FakeClientProvider
 	calls    map[string]int
-	// issuerHTTPClient is the HTTP client the reconciler last passed to Get.
-	issuerHTTPClient *http.Client
 	// err, when set, is returned by every gateway call.
 	err error
 	// clientErr, when set, is returned by Get instead of a client.
@@ -77,7 +74,6 @@ func (g *testOpenShellGateway) reset() {
 	defer g.mu.Unlock()
 	g.provider = openshelltest.NewFakeClientProvider()
 	g.calls = map[string]int{}
-	g.issuerHTTPClient = nil
 	g.err = nil
 	g.clientErr = nil
 	g.workspaceCreateErr = nil
@@ -95,16 +91,15 @@ func (g *testOpenShellGateway) setHang(hang bool) {
 	g.hang = hang
 }
 
-func (g *testOpenShellGateway) Get(ctx context.Context, cfg *controllerv1alpha1.OpenShellConfig, issuerHTTPClient *http.Client) (openshellv1.ClientInterface, error) {
+func (g *testOpenShellGateway) Get(ctx context.Context, cfg *controllerv1alpha1.OpenShellConfig) (openshellv1.ClientInterface, error) {
 	g.mu.Lock()
 	provider := g.provider
-	g.issuerHTTPClient = issuerHTTPClient
 	clientErr := g.clientErr
 	g.mu.Unlock()
 	if clientErr != nil {
 		return nil, clientErr
 	}
-	client, err := provider.Get(ctx, cfg, issuerHTTPClient)
+	client, err := provider.Get(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -160,12 +155,6 @@ func (g *testOpenShellGateway) setServiceURLs(urls map[string]string) {
 
 // callCount returns how often the named gateway call was made, or the number
 // of all calls when name is empty.
-func (g *testOpenShellGateway) lastIssuerHTTPClient() *http.Client {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.issuerHTTPClient
-}
-
 func (g *testOpenShellGateway) callCount(name string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()

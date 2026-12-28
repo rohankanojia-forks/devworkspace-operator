@@ -32,7 +32,7 @@ func TestFakeClientProviderReturnsErrNotConfigured(t *testing.T) {
 	defer provider.Close() //nolint:errcheck
 
 	for _, cfg := range []*v1alpha1.OpenShellConfig{nil, {}} {
-		client, err := provider.Get(context.Background(), cfg, nil)
+		client, err := provider.Get(context.Background(), cfg)
 		assert.ErrorIs(t, err, openshell.ErrNotConfigured)
 		assert.Nil(t, client)
 	}
@@ -44,9 +44,9 @@ func TestFakeClientProviderReturnsUsableFakeClient(t *testing.T) {
 	ctx := context.Background()
 	cfg := &v1alpha1.OpenShellConfig{GatewayAddress: "gateway.invalid:443"}
 
-	client, err := provider.Get(ctx, cfg, nil)
+	client, err := provider.Get(ctx, cfg)
 	require.NoError(t, err)
-	again, err := provider.Get(ctx, cfg, nil)
+	again, err := provider.Get(ctx, cfg)
 	require.NoError(t, err)
 	assert.Same(t, client, again)
 

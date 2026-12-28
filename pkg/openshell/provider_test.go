@@ -24,7 +24,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -32,6 +31,7 @@ import (
 	"time"
 
 	openshellv1 "github.com/NVIDIA/OpenShell/sdk/go/openshell/v1"
+	"github.com/NVIDIA/OpenShell/sdk/go/openshell/v1/oidc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -178,7 +178,7 @@ func TestGetReturnsErrNotConfigured(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			provider, _, recorded := newTestProvider(t)
-			sdkClient, err := provider.Get(context.Background(), tt.cfg, nil)
+			sdkClient, err := provider.Get(context.Background(), tt.cfg)
 			assert.ErrorIs(t, err, ErrNotConfigured)
 			assert.Nil(t, sdkClient)
 			assert.Zero(t, recorded.count(), "no client should be built")
@@ -218,7 +218,7 @@ func TestGetValidatesOIDCConfig(t *testing.T) {
 			provider, _, recorded := newTestProvider(t)
 			cfg := testOpenShellConfig()
 			tt.mutate(cfg)
-			sdkClient, err := provider.Get(context.Background(), cfg, nil)
+			sdkClient, err := provider.Get(context.Background(), cfg)
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrNotConfigured)
 			assert.Contains(t, err.Error(), tt.expectedError)
@@ -232,7 +232,7 @@ func TestGetRejectsPlaintextGatewayAddress(t *testing.T) {
 	provider, _, _ := newTestProvider(t)
 	cfg := testOpenShellConfig()
 	cfg.GatewayAddress = "http://" + testGatewayAddress
-	sdkClient, err := provider.Get(context.Background(), cfg, nil)
+	sdkClient, err := provider.Get(context.Background(), cfg)
 	require.Error(t, err, "client-credentials auth requires transport security")
 	assert.Nil(t, sdkClient)
 }
@@ -240,10 +240,10 @@ func TestGetRejectsPlaintextGatewayAddress(t *testing.T) {
 func TestGetReusesClientForUnchangedConfig(t *testing.T) {
 	provider, _, recorded := newTestProvider(t, testCAConfigMapObject(generateTestCA(t)))
 
-	first, err := provider.Get(context.Background(), testOpenShellConfigWithCA(), nil)
+	first, err := provider.Get(context.Background(), testOpenShellConfigWithCA())
 	require.NoError(t, err)
 	// A distinct but equal config object must hit the cache too.
-	second, err := provider.Get(context.Background(), testOpenShellConfigWithCA(), nil)
+	second, err := provider.Get(context.Background(), testOpenShellConfigWithCA())
 	require.NoError(t, err)
 
 	assert.Same(t, first, second)
@@ -254,7 +254,7 @@ func TestGetReusesClientForUnchangedConfig(t *testing.T) {
 func TestGetPassesConfigToSDK(t *testing.T) {
 	provider, _, recorded := newTestProvider(t)
 
-	_, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
+	_, err := provider.Get(context.Background(), testOpenShellConfig())
 	require.NoError(t, err)
 
 	sdkConfig := recorded.last(t)
@@ -279,12 +279,12 @@ func TestGetRebuildsClientWhenConfigChanges(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			provider, _, recorded := newTestProvider(t)
 
-			first, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
+			first, err := provider.Get(context.Background(), testOpenShellConfig())
 			require.NoError(t, err)
 
 			changed := testOpenShellConfig()
 			tt.mutate(changed)
-			second, err := provider.Get(context.Background(), changed, nil)
+			second, err := provider.Get(context.Background(), changed)
 			require.NoError(t, err)
 
 			assert.NotSame(t, first, second)
@@ -299,7 +299,7 @@ func TestGetWritesCAFileAndRemovesItOnClose(t *testing.T) {
 	caBundle := generateTestCA(t)
 	provider, _, recorded := newTestProvider(t, testCAConfigMapObject(caBundle))
 
-	_, err := provider.Get(context.Background(), testOpenShellConfigWithCA(), nil)
+	_, err := provider.Get(context.Background(), testOpenShellConfigWithCA())
 	require.NoError(t, err)
 
 	sdkConfig := recorded.last(t)
@@ -326,7 +326,7 @@ func TestGetRebuildsClientWhenCAContentChanges(t *testing.T) {
 	provider, k8sClient, recorded := newTestProvider(t, configMap)
 	ctx := context.Background()
 
-	first, err := provider.Get(ctx, testOpenShellConfigWithCA(), nil)
+	first, err := provider.Get(ctx, testOpenShellConfigWithCA())
 	require.NoError(t, err)
 	firstCAFile := recorded.last(t).TLS.CAFile
 
@@ -334,7 +334,7 @@ func TestGetRebuildsClientWhenCAContentChanges(t *testing.T) {
 	configMap.Data[CACertificateKey] = secondCA
 	require.NoError(t, k8sClient.Update(ctx, configMap))
 
-	second, err := provider.Get(ctx, testOpenShellConfigWithCA(), nil)
+	second, err := provider.Get(ctx, testOpenShellConfigWithCA())
 	require.NoError(t, err)
 	secondCAFile := recorded.last(t).TLS.CAFile
 
@@ -353,7 +353,7 @@ func TestGetKeepsCachedClientWhenRebuildFails(t *testing.T) {
 	provider, k8sClient, recorded := newTestProvider(t, configMap)
 	ctx := context.Background()
 
-	first, err := provider.Get(ctx, testOpenShellConfigWithCA(), nil)
+	first, err := provider.Get(ctx, testOpenShellConfigWithCA())
 	require.NoError(t, err)
 	firstCAFile := recorded.last(t).TLS.CAFile
 
@@ -361,7 +361,7 @@ func TestGetKeepsCachedClientWhenRebuildFails(t *testing.T) {
 	configMap.Data[CACertificateKey] = "not a certificate"
 	require.NoError(t, k8sClient.Update(ctx, configMap))
 
-	failed, err := provider.Get(ctx, testOpenShellConfigWithCA(), nil)
+	failed, err := provider.Get(ctx, testOpenShellConfigWithCA())
 	require.Error(t, err)
 	assert.Nil(t, failed)
 	assert.Zero(t, first.(*trackedClient).closeCount(), "the cached client should not be closed by a failed rebuild")
@@ -388,7 +388,7 @@ func TestGetFailsWhenCAConfigMapIsUnusable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			provider, _, recorded := newTestProvider(t, tt.objs...)
-			sdkClient, err := provider.Get(context.Background(), testOpenShellConfigWithCA(), nil)
+			sdkClient, err := provider.Get(context.Background(), testOpenShellConfigWithCA())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.expectedError)
 			assert.Nil(t, sdkClient)
@@ -402,7 +402,7 @@ func TestGetReadsCAConfigMapFromOperatorNamespaceByDefault(t *testing.T) {
 	cfg := testOpenShellConfigWithCA()
 	cfg.TLSCertificateConfigmapRef.Namespace = ""
 
-	_, err := provider.Get(context.Background(), cfg, nil)
+	_, err := provider.Get(context.Background(), cfg)
 	assert.NoError(t, err)
 }
 
@@ -410,16 +410,16 @@ func TestMissingSecretFailsOnlyWhenSecretProviderRuns(t *testing.T) {
 	// No Secret exists in the cluster.
 	provider, _, recorded := newTestProvider(t)
 
-	sdkClient, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
+	sdkClient, err := provider.Get(context.Background(), testOpenShellConfig())
 	require.NoError(t, err, "a missing Secret should not fail Get")
 	require.NotNil(t, sdkClient)
 
 	// The secret is read before the issuer is contacted, so this fails without
-	// opening a connection.
+	// opening a connection. The SDK does not pass on why the secret could not
+	// be read.
 	_, err = recorded.last(t).Auth.GetRequestMetadata(context.Background())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrTokenRequest)
-	assert.Contains(t, err.Error(), "must exist and have the label controller.devfile.io/watch-secret=true")
+	assert.ErrorIs(t, err, oidc.ErrClientCredentials)
 
 	_, err = provider.clientSecretProvider(testSecretName)(context.Background())
 	require.Error(t, err)
@@ -463,14 +463,14 @@ func TestCloseReleasesClientAndAllowsRebuild(t *testing.T) {
 	provider, _, recorded := newTestProvider(t)
 	require.NoError(t, provider.Close(), "Close with nothing cached should succeed")
 
-	first, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
+	first, err := provider.Get(context.Background(), testOpenShellConfig())
 	require.NoError(t, err)
 	require.NoError(t, provider.Close())
 	assert.Equal(t, 1, first.(*trackedClient).closeCount())
 	require.NoError(t, provider.Close(), "Close should be safe to call twice")
 	assert.Equal(t, 1, first.(*trackedClient).closeCount())
 
-	second, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
+	second, err := provider.Get(context.Background(), testOpenShellConfig())
 	require.NoError(t, err)
 	assert.NotSame(t, first, second)
 	assert.Equal(t, 2, recorded.count())
@@ -487,7 +487,7 @@ func TestGetIsSafeForConcurrentUse(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			clients[i], errs[i] = provider.Get(context.Background(), testOpenShellConfigWithCA(), nil)
+			clients[i], errs[i] = provider.Get(context.Background(), testOpenShellConfigWithCA())
 		}(i)
 	}
 	wg.Wait()
@@ -528,20 +528,4 @@ func TestWriteCAFileFallsBackWhenTheGatewayCADirIsMissing(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(file) })
 
 	assert.Equal(t, filepath.Clean(os.TempDir()), filepath.Dir(file), "outside its Deployment the operator should use the default temporary directory")
-}
-
-func TestGetAppliesTheIssuerHTTPClientWithoutRebuilding(t *testing.T) {
-	provider, _, recorded := newTestProvider(t)
-
-	first, err := provider.Get(context.Background(), testOpenShellConfig(), nil)
-	require.NoError(t, err)
-	assert.Nil(t, provider.auth.httpClient.Load())
-
-	httpClient := &http.Client{}
-	second, err := provider.Get(context.Background(), testOpenShellConfig(), httpClient)
-	require.NoError(t, err)
-
-	assert.Same(t, first, second, "a different issuer HTTP client should not rebuild the gateway client")
-	assert.Equal(t, 1, recorded.count())
-	assert.Same(t, httpClient, provider.auth.httpClient.Load())
 }

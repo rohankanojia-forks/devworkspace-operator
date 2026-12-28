@@ -21,11 +21,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	openshellv1 "github.com/NVIDIA/OpenShell/sdk/go/openshell/v1"
+	"github.com/NVIDIA/OpenShell/sdk/go/openshell/v1/oidc"
 	corev1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -47,6 +48,9 @@ const (
 	// operator's root filesystem is read-only, so its Deployment mounts a
 	// writable volume here.
 	GatewayCADir = "/tmp/openshell-gateway-cert"
+
+	// tokenRequestTimeout bounds one token request to the OIDC issuer.
+	tokenRequestTimeout = 30 * time.Second
 )
 
 // gatewayCADir is GatewayCADir, as a variable so that tests can change it.
@@ -70,12 +74,10 @@ type ClientProvider interface {
 	// that can run while another one calls Get must treat that failure as
 	// temporary and repeat its work with the client from a new call to Get.
 	//
-	// issuerHTTPClient is the HTTP client used to get tokens from the OIDC
-	// issuer; it decides which certificate authorities and which proxy apply to
-	// those requests. It is used for requests made after this call and does not
-	// cause the client to be rebuilt. Nil selects a client that trusts the
-	// system certificate roots.
-	Get(ctx context.Context, cfg *v1alpha1.OpenShellConfig, issuerHTTPClient *http.Client) (openshellv1.ClientInterface, error)
+	// Tokens for the gateway are requested from the OIDC issuer by the SDK. It
+	// verifies the issuer against the system certificate roots of the operator's
+	// container and takes a proxy from the environment only.
+	Get(ctx context.Context, cfg *v1alpha1.OpenShellConfig) (openshellv1.ClientInterface, error)
 	// Close releases the cached client and any files it created.
 	Close() error
 }
@@ -113,11 +115,10 @@ type clientProvider struct {
 	mu     sync.Mutex
 	key    cacheKey
 	client openshellv1.ClientInterface
-	auth   *clientCredentialsAuth
 	caFile string
 }
 
-func (p *clientProvider) Get(ctx context.Context, cfg *v1alpha1.OpenShellConfig, issuerHTTPClient *http.Client) (openshellv1.ClientInterface, error) {
+func (p *clientProvider) Get(ctx context.Context, cfg *v1alpha1.OpenShellConfig) (openshellv1.ClientInterface, error) {
 	if cfg == nil || cfg.GatewayAddress == "" {
 		return nil, ErrNotConfigured
 	}
@@ -145,20 +146,18 @@ func (p *clientProvider) Get(ctx context.Context, cfg *v1alpha1.OpenShellConfig,
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.client != nil && p.key == key {
-		p.auth.setHTTPClient(issuerHTTPClient)
 		return p.client, nil
 	}
 
-	newClient, auth, caFile, err := p.buildClient(cfg, caBundle)
+	newClient, caFile, err := p.buildClient(cfg, caBundle)
 	if err != nil {
 		return nil, err
 	}
-	auth.setHTTPClient(issuerHTTPClient)
 
 	// The new client is in place before the old one is released, so a failed
 	// rebuild leaves the previous client usable.
 	oldClient, oldCAFile := p.client, p.caFile
-	p.client, p.auth, p.caFile, p.key = newClient, auth, caFile, key
+	p.client, p.caFile, p.key = newClient, caFile, key
 	if oldClient != nil {
 		log.Info("OpenShell gateway configuration changed; replaced the cached client", "gatewayAddress", cfg.GatewayAddress)
 	}
@@ -172,7 +171,7 @@ func (p *clientProvider) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	oldClient, oldCAFile := p.client, p.caFile
-	p.client, p.auth, p.caFile, p.key = nil, nil, "", cacheKey{}
+	p.client, p.caFile, p.key = nil, "", cacheKey{}
 	return release(oldClient, oldCAFile)
 }
 
@@ -196,14 +195,18 @@ func validateConfig(cfg *v1alpha1.OpenShellConfig) error {
 // buildClient creates a gateway client for cfg without contacting the gateway
 // or the issuer. When caBundle is set it is written to a private temporary
 // file, whose path is returned so that it can be removed along with the client.
-func (p *clientProvider) buildClient(cfg *v1alpha1.OpenShellConfig, caBundle []byte) (openshellv1.ClientInterface, *clientCredentialsAuth, string, error) {
-	auth := &clientCredentialsAuth{
-		issuer:   cfg.OIDC.Issuer,
-		clientID: cfg.OIDC.ClientID,
-		audience: cfg.OIDC.Audience,
-		secret:   p.clientSecretProvider(cfg.OIDC.ClientSecretName),
-
-		failureBackoff: tokenFailureBackoff,
+func (p *clientProvider) buildClient(cfg *v1alpha1.OpenShellConfig, caBundle []byte) (openshellv1.ClientInterface, string, error) {
+	// The SDK's provider requests a token on first use, keeps it in memory only
+	// and renews it shortly before it expires.
+	auth, err := oidc.NewClientCredentialsAuth(
+		oidc.WithIssuer(cfg.OIDC.Issuer),
+		oidc.WithClientID(cfg.OIDC.ClientID),
+		oidc.WithAudience(cfg.OIDC.Audience),
+		oidc.WithClientSecretProvider(p.clientSecretProvider(cfg.OIDC.ClientSecretName)),
+		oidc.WithTimeout(tokenRequestTimeout),
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to set up authentication for the openshell gateway: %w", err)
 	}
 
 	sdkConfig := openshellv1.Config{
@@ -215,10 +218,9 @@ func (p *clientProvider) buildClient(cfg *v1alpha1.OpenShellConfig, caBundle []b
 	// security.
 	caFile := ""
 	if caBundle != nil {
-		var err error
 		caFile, err = writeCAFile(caBundle)
 		if err != nil {
-			return nil, nil, "", err
+			return nil, "", err
 		}
 		sdkConfig.TLS = &openshellv1.TLSConfig{CAFile: caFile}
 	}
@@ -228,33 +230,43 @@ func (p *clientProvider) buildClient(cfg *v1alpha1.OpenShellConfig, caBundle []b
 		if caFile != "" {
 			_ = os.Remove(caFile)
 		}
-		return nil, nil, "", fmt.Errorf("failed to create openshell gateway client: %w", err)
+		return nil, "", fmt.Errorf("failed to create openshell gateway client: %w", err)
 	}
-	return newClient, auth, caFile, nil
+	return newClient, caFile, nil
 }
 
 // clientSecretProvider returns a function that reads the OAuth2 client secret
 // from the cluster. It is called for each token request, so a rotated secret is
 // picked up without rebuilding the client.
+//
+// The SDK does not pass on the error of this function, so it is logged here.
 func (p *clientProvider) clientSecretProvider(secretName string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		secret := &corev1.Secret{}
-		namespacedName := types.NamespacedName{Name: secretName, Namespace: p.operatorNamespace}
-		if err := p.reader.Get(ctx, namespacedName, secret); err != nil {
-			if k8sErrors.IsNotFound(err) {
-				err = fmt.Errorf("openshell client secret %s not found: the Secret must exist and have the label %s=true: %w",
-					namespacedName, constants.DevWorkspaceWatchSecretLabel, err)
-			} else {
-				err = fmt.Errorf("failed to read openshell client secret %s: %w", namespacedName, err)
-			}
-			return "", err
+		value, err := p.readClientSecret(ctx, secretName)
+		if err != nil {
+			log.Error(err, "Failed to read the OpenShell client secret")
 		}
-		value, ok := secret.Data[ClientSecretKey]
-		if !ok || len(value) == 0 {
-			return "", fmt.Errorf("openshell client secret %s has no %q key", namespacedName, ClientSecretKey)
-		}
-		return string(value), nil
+		return value, err
 	}
+}
+
+func (p *clientProvider) readClientSecret(ctx context.Context, secretName string) (string, error) {
+	secret := &corev1.Secret{}
+	namespacedName := types.NamespacedName{Name: secretName, Namespace: p.operatorNamespace}
+	if err := p.reader.Get(ctx, namespacedName, secret); err != nil {
+		if k8sErrors.IsNotFound(err) {
+			err = fmt.Errorf("openshell client secret %s not found: the Secret must exist and have the label %s=true: %w",
+				namespacedName, constants.DevWorkspaceWatchSecretLabel, err)
+		} else {
+			err = fmt.Errorf("failed to read openshell client secret %s: %w", namespacedName, err)
+		}
+		return "", err
+	}
+	value, ok := secret.Data[ClientSecretKey]
+	if !ok || len(value) == 0 {
+		return "", fmt.Errorf("openshell client secret %s has no %q key", namespacedName, ClientSecretKey)
+	}
+	return string(value), nil
 }
 
 // readCABundle returns the CA bundle from the referenced ConfigMap, or nil

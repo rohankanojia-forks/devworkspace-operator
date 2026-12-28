@@ -504,19 +504,16 @@ func waitingForSandboxMessage(phase openshellv1.SandboxPhase) string {
 // openShellClient returns the gateway client for the gateway in the global
 // operator configuration.
 //
-// Tokens for the gateway are requested from the OIDC issuer with an HTTP client
-// built from the global routing configuration, so the issuer is verified
-// against the CA bundle in routing.tlsCertificateConfigmapRef and reached
-// through the configured proxy. Like the gateway itself, this is taken from the
-// global configuration only: a configuration that a workspace references
-// cannot add certificate authorities for the issuer.
+// Tokens for the gateway are requested from the OIDC issuer by the OpenShell
+// SDK, which verifies the issuer against the system certificate roots of the
+// operator's container. Like the gateway itself, the issuer is taken from the
+// global configuration only.
 func (r *DevWorkspaceReconciler) openShellClient(ctx context.Context) (openshellv1.ClientInterface, error) {
 	if r.OpenShell == nil {
 		return nil, openshell.ErrNotConfigured
 	}
 	globalConfig := wkspConfig.GetGlobalConfig()
-	issuerHTTPClient := httpfactory.HttpFactory.GetHttpClient(ctx, globalConfig.Routing)
-	gateway, err := r.OpenShell.Get(ctx, globalConfig.OpenShell, issuerHTTPClient)
+	gateway, err := r.OpenShell.Get(ctx, globalConfig.OpenShell)
 	if err != nil {
 		return nil, err
 	}

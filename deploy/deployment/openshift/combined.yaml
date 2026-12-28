@@ -75,7 +75,8 @@ spec:
                         description: |-
                           Issuer is the https URL of the OIDC issuer that grants tokens for the
                           gateway. Its certificate is verified against the system certificate
-                          roots and the ConfigMap referenced by routing.tlsCertificateConfigmapRef.
+                          roots of the operator's container, which on OpenShift are the cluster's
+                          trusted CA bundle.
                         type: string
                     type: object
                   tlsCertificateConfigmapRef:
@@ -83,7 +84,8 @@ spec:
                       TLSCertificateConfigmapRef references a ConfigMap whose ca.crt key
                       holds the CA bundle used to verify the gateway. When unset, the gateway
                       is verified against the system certificate roots. This bundle is not used
-                      for the OIDC issuer: see routing.tlsCertificateConfigmapRef.
+                      for the OIDC issuer, which is verified against the system certificate
+                      roots.
                       The ConfigMap must have the "controller.devfile.io/watch-configmap=true"
                       label so that the operator can read it.
                     properties:
@@ -29821,6 +29823,16 @@ subjects:
   namespace: devworkspace-controller
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: devworkspace-controller
+    app.kubernetes.io/part-of: devworkspace-operator
+    config.openshift.io/inject-trusted-cabundle: "true"
+  name: devworkspace-controller-trusted-ca
+  namespace: devworkspace-controller
+---
+apiVersion: v1
 kind: Service
 metadata:
   annotations:
@@ -29965,6 +29977,9 @@ spec:
         - mountPath: /tmp/k8s-webhook-server/serving-certs
           name: webhook-tls-certs
           readOnly: true
+        - mountPath: /etc/pki/ca-trust/extracted/pem
+          name: trusted-ca
+          readOnly: true
         - mountPath: /tmp/openshell-gateway-cert
           name: openshell-gateway-cert
       serviceAccountName: devworkspace-controller-serviceaccount
@@ -29974,6 +29989,12 @@ spec:
         secret:
           defaultMode: 420
           secretName: devworkspace-webhooks-tls
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: tls-ca-bundle.pem
+          name: devworkspace-controller-trusted-ca
+        name: trusted-ca
       - emptyDir:
           medium: Memory
           sizeLimit: 4Mi

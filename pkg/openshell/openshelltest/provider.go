@@ -20,7 +20,6 @@ package openshelltest
 
 import (
 	"context"
-	"net/http"
 
 	openshellv1 "github.com/NVIDIA/OpenShell/sdk/go/openshell/v1"
 	openshellfake "github.com/NVIDIA/OpenShell/sdk/go/openshell/v1/fake"
@@ -49,7 +48,7 @@ func NewFakeClientProvider(opts ...openshellfake.ClientOption) *FakeClientProvid
 // Get returns the fake client. As with the real provider, a nil cfg or an
 // empty gateway address returns openshell.ErrNotConfigured; the rest of cfg is
 // not validated and nothing is read from the cluster.
-func (p *FakeClientProvider) Get(_ context.Context, cfg *v1alpha1.OpenShellConfig, _ *http.Client) (openshellv1.ClientInterface, error) {
+func (p *FakeClientProvider) Get(_ context.Context, cfg *v1alpha1.OpenShellConfig) (openshellv1.ClientInterface, error) {
 	if cfg == nil || cfg.GatewayAddress == "" {
 		return nil, openshell.ErrNotConfigured
 	}

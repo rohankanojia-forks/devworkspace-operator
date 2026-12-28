@@ -12,8 +12,20 @@ spec:
         - mountPath: /tmp/k8s-webhook-server/serving-certs
           name: webhook-tls-certs
           readOnly: true
+        # The cluster's trusted CA bundle replaces the system roots of the image,
+        # so that the operator trusts what the cluster administrator trusts, for
+        # example the OIDC issuer of an OpenShell gateway.
+        - mountPath: /etc/pki/ca-trust/extracted/pem
+          name: trusted-ca
+          readOnly: true
       volumes:
       - name: webhook-tls-certs
         secret:
           defaultMode: 420
           secretName: devworkspace-webhooks-tls
+      - name: trusted-ca
+        configMap:
+          name: devworkspace-controller-trusted-ca
+          items:
+          - key: ca-bundle.crt
+            path: tls-ca-bundle.pem

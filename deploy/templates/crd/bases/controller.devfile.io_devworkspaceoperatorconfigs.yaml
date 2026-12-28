@@ -73,7 +73,8 @@ spec:
                         description: |-
                           Issuer is the https URL of the OIDC issuer that grants tokens for the
                           gateway. Its certificate is verified against the system certificate
-                          roots and the ConfigMap referenced by routing.tlsCertificateConfigmapRef.
+                          roots of the operator's container, which on OpenShift are the cluster's
+                          trusted CA bundle.
                         type: string
                     type: object
                   tlsCertificateConfigmapRef:
@@ -81,7 +82,8 @@ spec:
                       TLSCertificateConfigmapRef references a ConfigMap whose ca.crt key
                       holds the CA bundle used to verify the gateway. When unset, the gateway
                       is verified against the system certificate roots. This bundle is not used
-                      for the OIDC issuer: see routing.tlsCertificateConfigmapRef.
+                      for the OIDC issuer, which is verified against the system certificate
+                      roots.
                       The ConfigMap must have the "controller.devfile.io/watch-configmap=true"
                       label so that the operator can read it.
                     properties:
